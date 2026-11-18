@@ -10,6 +10,8 @@ import math
 import hashlib
 import json
 
+from tiendanube import TiendanubeScraper, is_tiendanube
+
 app = Flask(__name__)
 
 
@@ -798,8 +800,19 @@ class ImageGenerator:
             price_font = self.fit_font(measure, price_text, 110, content_w, bold=True)
             price_h = self.text_height(measure, price_text, price_font)
 
+            # 4b) Precios distintos por talle (ej. talle "Especial" más caro)
+            extra_lines = []
+            for size, p in (product_data.get('price_by_size') or {}).items():
+                mp = self.calculate_price(p, price_formula)
+                if mp != modified_price:
+                    extra_lines.append(f"Talle {size}: ${mp:.2f}")
+            extra_font = self.get_font(44, bold=True)
+            extra_line_h = self.text_height(measure, "Talle 0: $0", extra_font) + 16
+            extra_h = (GAP + 10 + extra_line_h * len(extra_lines)) if extra_lines else 0
+
             # 5) Alto total del lienzo
-            H = M + (table_h + GAP if table_h else 0) + new_size[1] + GAP + title_h + GAP + price_h + M
+            H = (M + (table_h + GAP if table_h else 0) + new_size[1] + GAP + title_h + GAP
+                 + price_h + extra_h + M)
             final_image = Image.new('RGB', (W, H), 'white')
             draw = ImageDraw.Draw(final_image)
 
@@ -818,6 +831,10 @@ class ImageGenerator:
 
             draw.text((W // 2, y), price_text, fill='#d0021b', font=price_font, anchor="ma",
                       stroke_width=2, stroke_fill='#d0021b')
+            y += price_h + GAP + 10
+            for line in extra_lines:
+                draw.text((W // 2, y), line, fill='#d0021b', font=extra_font, anchor="ma")
+                y += extra_line_h
 
             print(f"📐 Imagen final: {W}x{H}")
             return final_image
@@ -1067,12 +1084,69 @@ class ImageGenerator:
 
 # Instancias globales
 scraper = PaulinaScraper()
+tn_scraper = TiendanubeScraper(scraper.session)   # comparte la sesión HTTP
 image_gen = ImageGenerator()
+
+# ---------------------------------------------------------------------- #
+# Sitios soportados. Para sumar otra tienda Tiendanube alcanza con agregar
+# una entrada con platform='tiendanube' (y su dominio).
+# ---------------------------------------------------------------------- #
+SITES = {
+    'paulina': {
+        'label': 'Paulina Mayorista',
+        'domains': ['paulinamayorista.com.ar'],
+        'platform': 'paulina',
+        'formula': 'x * 1.55',
+        'example': 'https://paulinamayorista.com.ar/bikinis/ka634m-bikini-tricot-brillante-y-colaless',
+    },
+    'shedyl': {
+        'label': 'Shedyl y Mozione',
+        'domains': ['shedyl.com.ar', 'shedylmayorista.mitiendanube.com'],
+        'platform': 'tiendanube',
+        'formula': 'x * 1.55',
+        'example': 'https://www.shedyl.com.ar/productos/conjunto-soft-triangulo-art-1001-a9nya/',
+    },
+}
+
+
+def detect_site(url):
+    host = urllib.parse.urlparse(url.strip()).netloc.lower()
+    for key, cfg in SITES.items():
+        if any(host == d or host.endswith('.' + d) for d in cfg['domains']):
+            return key
+    return None
+
+
+def scrape(url, site='auto', debug=False):
+    """Elige el scraper según el sitio elegido (o lo detecta por la URL)."""
+    if not site or site == 'auto':
+        site = detect_site(url)
+    platform = SITES[site]['platform'] if site in SITES else None
+
+    if platform == 'tiendanube':
+        data = tn_scraper.scrape_product(url, debug)
+    elif platform == 'paulina':
+        data = scraper.scrape_product(url, debug)
+    else:
+        # sitio desconocido: si es Tiendanube se usa ese scraper, si no el genérico
+        try:
+            r = scraper.session.get(url.strip(), timeout=20)
+            r.raise_for_status()
+            if is_tiendanube(r.text):
+                data = tn_scraper.parse_html(r.text, url, debug)
+                site = 'tiendanube'
+            else:
+                data = scraper.scrape_product(url, debug)
+        except Exception as e:
+            data = {'error': str(e)}
+    if isinstance(data, dict) and 'error' not in data:
+        data['site'] = site or 'desconocido'
+    return data
 
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', sites=SITES)
 
 
 @app.route('/debug-scrape', methods=['POST'])
@@ -1084,7 +1158,7 @@ def debug_scrape():
         return jsonify({'success': False, 'error': 'URL requerida'})
 
     print(f"🐛 Debug scraping para: {url}")
-    product_data = scraper.scrape_product(url, debug=True)
+    product_data = scrape(url, data.get('site', 'auto'), debug=True)
     return jsonify({'success': True, 'debug_data': product_data})
 
 
@@ -1093,6 +1167,7 @@ def generate_image():
     data = request.json
     url = data.get('url')
     formula = data.get('formula', 'x * 1.55')
+    site = data.get('site', 'auto')
 
     if not url:
         return jsonify({'success': False, 'error': 'URL requerida'})
@@ -1100,7 +1175,7 @@ def generate_image():
     print(f"🚀 Generando imagen para: {url}")
     print(f"🧮 Usando fórmula: {formula}")
 
-    product_data = scraper.scrape_product(url)
+    product_data = scrape(url, site)
 
     if 'error' in product_data:
         return jsonify({'success': False, 'error': product_data['error']})
@@ -1114,7 +1189,8 @@ def generate_image():
 
         return jsonify({
             'success': True,
-            'image_url': f'/download/{image_id}?url={urllib.parse.quote(url)}&formula={urllib.parse.quote(formula)}',
+            'image_url': (f'/download/{image_id}?url={urllib.parse.quote(url)}'
+                          f'&formula={urllib.parse.quote(formula)}&site={urllib.parse.quote(site)}'),
             'product_data': product_data,
             'calculated_price': image_gen.calculate_price(product_data['price'], formula)
         })
@@ -1135,7 +1211,7 @@ def download_file(image_id):
         print(f"📥 Generando imagen para descarga: {product_url}")
 
         # Obtener datos del producto
-        product_data = scraper.scrape_product(product_url)
+        product_data = scrape(product_url, request.args.get('site', 'auto'))
 
         if 'error' in product_data:
             return jsonify({'success': False, 'error': product_data['error']})

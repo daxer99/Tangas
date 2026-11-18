@@ -56,7 +56,7 @@
             color: #555;
         }
 
-        input, textarea {
+        input, textarea, select {
             width: 100%;
             padding: 12px;
             border: 2px solid #ddd;
@@ -206,11 +206,23 @@
         <div class="form-section">
             <form id="productForm">
                 <div class="form-group">
+                    <label for="siteSelect">🏬 Sitio:</label>
+                    <select id="siteSelect">
+                        <option value="auto" data-formula="" data-example="">Detectar automáticamente por la URL</option>
+                        {% for key, s in sites.items() %}
+                        <option value="{{ key }}" data-formula="{{ s.formula }}" data-example="{{ s.example }}"
+                                data-domains="{{ s.domains|join(',') }}">{{ s.label }}</option>
+                        {% endfor %}
+                    </select>
+                    <small id="siteHint">Pegá la URL y el sitio se elige solo. También funciona con otras tiendas Tiendanube.</small>
+                </div>
+
+                <div class="form-group">
                     <label for="productUrl">📋 URL del Producto:</label>
                     <input type="url" id="productUrl" required
                            placeholder=""
                            value="">
-                    <small>Ejemplo: https://paulinamayorista.com.ar/bikinis/ka634m-bikini-tricot-brillante-y-colaless</small>
+                    <small id="urlExample">Ejemplo: https://paulinamayorista.com.ar/bikinis/ka634m-bikini-tricot-brillante-y-colaless</small>
                 </div>
 
                 <div class="form-group">
@@ -282,7 +294,8 @@
                         'Content-Type': 'application/json',
                     },
                     body: JSON.stringify({
-                        url: url
+                        url: url,
+                        site: document.getElementById('siteSelect').value
                     })
                 });
 
@@ -350,7 +363,8 @@
                     },
                     body: JSON.stringify({
                         url: url,
-                        formula: formula
+                        formula: formula,
+                        site: document.getElementById('siteSelect').value
                     })
                 });
 
@@ -422,6 +436,29 @@
         function scrollToElement(element) {
             element.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
+
+        // ---- Selector de sitio ----
+        const siteSelect = document.getElementById('siteSelect');
+        const urlInput = document.getElementById('productUrl');
+
+        function applySite(opt) {
+            if (opt.dataset.formula) document.getElementById('priceFormula').value = opt.dataset.formula;
+            if (opt.dataset.example) document.getElementById('urlExample').textContent = 'Ejemplo: ' + opt.dataset.example;
+        }
+        siteSelect.addEventListener('change', () => applySite(siteSelect.selectedOptions[0]));
+
+        // Al pegar/escribir una URL, se elige el sitio que corresponde a su dominio
+        urlInput.addEventListener('input', () => {
+            let host = '';
+            try { host = new URL(urlInput.value.trim()).hostname.toLowerCase(); } catch (e) { return; }
+            for (const opt of siteSelect.options) {
+                const domains = (opt.dataset.domains || '').split(',').filter(Boolean);
+                if (domains.some(d => host === d || host.endsWith('.' + d))) {
+                    if (siteSelect.value !== opt.value) { siteSelect.value = opt.value; applySite(opt); }
+                    return;
+                }
+            }
+        });
 
         // Ejemplo de uso rápido al cargar la página
         document.addEventListener('DOMContentLoaded', function() {
