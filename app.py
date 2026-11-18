@@ -672,7 +672,9 @@ class PaulinaScraper:
 
         # --- 3) Sitio viejo: tabla HTML ---
         try:
-            table = soup.find('table')
+            # ignorar tablas de cuotas/medios de pago (ej. tiendas Tiendanube)
+            table = next((t for t in soup.find_all('table')
+                          if not re.search(r'(?i)cuota|interés|interes|total', t.get_text(' '))), None)
             if table:
                 thead = table.find('thead')
                 if thead:
