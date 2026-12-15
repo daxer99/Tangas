@@ -56,6 +56,7 @@ class PaulinaScraper:
     # ------------------------------------------------------------------ #
     def scrape_product(self, url, debug=False):
         # 1) API pública del sitio (la misma que usa la página): datos completos y confiables
+        self.last_api_error = None
         api_data = self.scrape_via_api(url, debug)
         if api_data:
             return api_data
@@ -121,6 +122,7 @@ class PaulinaScraper:
             prod = next((x for x in prods if x.get('slug') == slug), None)
             if not prod:
                 print(f"ℹ️ API: producto '{slug}' no encontrado, se usa el HTML")
+                self.last_api_error = f"producto '{slug}' no encontrado en la API"
                 return None
 
             variants = []
@@ -186,6 +188,7 @@ class PaulinaScraper:
             return data
         except Exception as e:
             print(f"⚠️ API no disponible ({e}), se usa el HTML")
+            self.last_api_error = str(e)
             return None
 
     # ------------------------------------------------------------------ #
@@ -807,6 +810,8 @@ class PaulinaScraper:
                       for m in re.finditer(r'\$\s*[\d.,]{3,}', text)][:5]
         api_urls = sorted(set(re.findall(r'https?://[^\s"\'<>\\]*api[^\s"\'<>\\]*', html)))[:20]
         return {
+            'version': 'api-v1',
+            'error_api': getattr(self, 'last_api_error', None),
             'html_bytes': len(html),
             'scripts_totales': len(scripts),
             'scripts_externos': [s.get('src') for s in scripts if s.get('src')][:15],
