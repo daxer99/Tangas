@@ -55,6 +55,11 @@ class PaulinaScraper:
     # Punto de entrada
     # ------------------------------------------------------------------ #
     def scrape_product(self, url, debug=False):
+        # 1) API pública del sitio (la misma que usa la página): datos completos y confiables
+        api_data = self.scrape_via_api(url, debug)
+        if api_data:
+            return api_data
+        # 2) Respaldo: leer el HTML
         try:
             url = url.strip()
             print(f"🔍 Scraping URL: {url}")
@@ -87,6 +92,101 @@ class PaulinaScraper:
         except Exception as e:
             print(f"❌ Error en scraping: {e}")
             return {'error': str(e)}
+
+    # ------------------------------------------------------------------ #
+    # API del sitio: /api/products?slug=...  y  /api/products/<id>/variants
+    # ------------------------------------------------------------------ #
+    SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', '2XL', '3XL', '4XL', '5XL']
+
+    def size_sort_key(self, s):
+        su = str(s).strip().upper()
+        if re.fullmatch(r'\d+(?:[.,]\d+)?', su):
+            return (0, float(su.replace(',', '.')), su)
+        if su in self.SIZE_ORDER:
+            return (1, self.SIZE_ORDER.index(su), su)
+        return (2, 0, su)
+
+    def scrape_via_api(self, url, debug=False):
+        try:
+            p = urllib.parse.urlparse(url.strip())
+            slug = p.path.rstrip('/').split('/')[-1]
+            if not slug or '.php' in slug:
+                return None
+            base = f"{p.scheme or 'https'}://{p.netloc}"
+            params = {'channel': 'ecommerce'}
+
+            r = self.session.get(f"{base}/api/products", params={'slug': slug, 'limit': 1, **params}, timeout=20)
+            r.raise_for_status()
+            prods = (r.json() or {}).get('products') or []
+            prod = next((x for x in prods if x.get('slug') == slug), None)
+            if not prod:
+                print(f"ℹ️ API: producto '{slug}' no encontrado, se usa el HTML")
+                return None
+
+            variants = []
+            if prod.get('hasVariants') or prod.get('variants'):
+                rv = self.session.get(f"{base}/api/products/{prod['id']}/variants", params=params, timeout=20)
+                rv.raise_for_status()
+                variants = (rv.json() or {}).get('variants') or prod.get('variants') or []
+
+            def price_of(obj):
+                for cp in obj.get('computedPrices') or []:
+                    val = (cp.get('priceDisplay') or {}).get('value')
+                    if val:
+                        return float(val)
+                return None
+
+            # talles / colores / disponibilidad
+            combos = []
+            for v in variants:
+                s, c = self.variant_attrs(v)
+                combos.append((s or 'UNICO', c or 'ÚNICO', self.is_available(v), price_of(v)))
+
+            sizes, colors = [], []
+            for s, c, _, _ in combos:
+                if s not in sizes:
+                    sizes.append(s)
+                if c not in colors:
+                    colors.append(c)
+            sizes.sort(key=self.size_sort_key)
+            availability = {c: {s: False for s in sizes} for c in colors}
+            for s, c, avail, _ in combos:
+                availability[c][s] = availability[c][s] or avail
+            colors = [c for c in colors if any(availability[c].values())]
+            availability = {c: availability[c] for c in colors}
+            sizes = [s for s in sizes if any(availability[c][s] for c in colors)]
+            availability = {c: {s: availability[c][s] for s in sizes} for c in colors}
+
+            # precio: el del producto, o el menor de las variantes disponibles
+            avail_prices = [pr for _, _, a, pr in combos if a and pr]
+            price = price_of(prod) or (min(avail_prices) if avail_prices else 0.0)
+            price_by_size = {}
+            for s, _, a, pr in combos:
+                if a and pr:
+                    price_by_size[s] = min(price_by_size.get(s, float('inf')), pr)
+            if len(set(price_by_size.values())) <= 1:
+                price_by_size = {}
+
+            image = prod.get('image') or next(iter(prod.get('images') or []), None)
+            data = {
+                'name': prod.get('name') or slug,
+                'price': price,
+                'price_by_size': price_by_size,
+                'image_url': self.make_absolute_url(image, base) if image else None,
+                'sizes_colors': {'sizes': sizes, 'colors': colors, 'availability': availability},
+                'original_url': url.strip(),
+            }
+            if debug:
+                data['diagnostico'] = {
+                    'fuente': 'API del sitio',
+                    'variantes': [{'atributos': v.get('attributes'), 'stock': v.get('stock'),
+                                   'precio': price_of(v)} for v in variants],
+                }
+            print(f"✅ API: {data['name']} | ${price} | Talles {sizes} | Colores {colors}")
+            return data
+        except Exception as e:
+            print(f"⚠️ API no disponible ({e}), se usa el HTML")
+            return None
 
     # ------------------------------------------------------------------ #
     # JSON embebido
